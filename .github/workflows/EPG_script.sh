@@ -179,8 +179,10 @@ for linea in "${canales[@]}"; do
 							   substr($stop_time_str, 10, 2) . ":" .
 							   substr($stop_time_str, 12, 2);
 
-				my $start = str2time("$start_fmt $start_tz") + $offset_sec;
-				my $stop = str2time("$stop_fmt $stop_tz") + $offset_sec;
+				# Puesto que time2str espera una hora GMT, hagamos creer a str2time que la hora es GMT aunque no lo sea
+				# (lo único importante es hacer el cálculo del offset).
+				my $start = str2time("$start_fmt GMT") + $offset_sec;
+				my $stop = str2time("$stop_fmt GMT") + $offset_sec;
 
 				my $start_formatted = time2str("%Y%m%d%H%M%S $start_tz", $start);
 				my $stop_formatted = time2str("%Y%m%d%H%M%S $stop_tz", $stop);
