@@ -6,6 +6,7 @@
 # ============================================================================== 
 
 USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+export TARGET_TIMEZONE="Europe/Madrid"
 
 sed -i '/^ *$/d' epgs.txt
 sed -i '/^ *$/d' canales.txt
@@ -156,44 +157,77 @@ for linea in "${canales[@]}"; do
         sed -i "/<programme/a EPG_temp channel=\"${new}\">" EPG_temp02.xml
         sed -i ':a;N;$!ba;s/\nEPG_temp//g' EPG_temp02.xml
   
+		# Desfase horario manual
 		if [[ "$offset" =~ ^[+-]?[0-9]+$ ]]; then
-			echo " └─► Ajustando hora en el canal $new ($offset horas)"
-			export OFFSET="$offset"
-			export NEW_CHANNEL="$new"
-            
-			perl -MDate::Parse -MDate::Format -i'' -pe '
-			BEGIN {
-				$offset_sec = $ENV{OFFSET} * 3600;
-				$new_channel_name = $ENV{NEW_CHANNEL};
-			}
-			if (/<programme start="([^"]+) (\+?\d+)" stop="([^"]+) (\+?\d+)" channel="[^"]+">/) {
-				my ($start_time_str, $start_tz, $stop_time_str, $stop_tz) = ($1, $2, $3, $4);
+			offset_horas="$offset"
+		elif [[ -z "$offset" ]]; then
+			offset_horas=0
+		else
+			echo " └─► ⚠️ Desfase no válido en $new. Se utilizará 0 horas."
+			offset_horas=0
+		fi
 
-				my $start_fmt = substr($start_time_str, 0, 4) . "-" .
-								substr($start_time_str, 4, 2) . "-" .
-								substr($start_time_str, 6, 2) . " " .
-								substr($start_time_str, 8, 2) . ":" .
-								substr($start_time_str, 10, 2) . ":" .
-								substr($start_time_str, 12, 2);
+		if [[ "$offset_horas" -ne 0 ]]; then
+			echo " └─► Convirtiendo a $TARGET_TIMEZONE | Desfase manual: $offset_horas horas"
+		fi
 
-				my $stop_fmt = substr($stop_time_str, 0, 4) . "-" .
-							   substr($stop_time_str, 4, 2) . "-" .
-							   substr($stop_time_str, 6, 2) . " " .
-							   substr($stop_time_str, 8, 2) . ":" .
-							   substr($stop_time_str, 10, 2) . ":" .
-							   substr($stop_time_str, 12, 2);
+		export OFFSET="$offset_horas"
+		export NEW_CHANNEL="$new"
+		export TARGET_TIMEZONE
 
-				my $start = str2time("$start_fmt $start_tz") + $offset_sec;
-				my $stop = str2time("$stop_fmt $stop_tz") + $offset_sec;
+		perl -MDate::Parse -MPOSIX=tzset,strftime -i'' -pe '
+		BEGIN {
+			$offset_sec = ($ENV{OFFSET} || 0) * 3600;
+			$new_channel_name = $ENV{NEW_CHANNEL};
 
-				my $start_formatted = time2str("%Y%m%d%H%M%S $start_tz", $start);
-				my $stop_formatted = time2str("%Y%m%d%H%M%S $stop_tz", $stop);
+			# Establecer zona horaria de destino
+			$ENV{TZ} = $ENV{TARGET_TIMEZONE};
+			tzset();
+		}
 
+		if (/<programme start="(\d{14})(?: ?([+-]\d{4}|Z))?" stop="(\d{14})(?: ?([+-]\d{4}|Z))?" channel="[^"]+">/) {
+
+			my ($start_time_str, $start_tz, $stop_time_str, $stop_tz) = ($1, $2, $3, $4);
+
+			# Si no hay zona horaria, XMLTV considera UTC
+			$start_tz = "+0000" if !defined($start_tz) || $start_tz eq "Z";
+			$stop_tz  = "+0000" if !defined($stop_tz) || $stop_tz eq "Z";
+
+			# Convertir fechas al formato que entiende Date::Parse
+			my $start_fmt = substr($start_time_str, 0, 4) . "-" .
+							substr($start_time_str, 4, 2) . "-" .
+							substr($start_time_str, 6, 2) . " " .
+							substr($start_time_str, 8, 2) . ":" .
+							substr($start_time_str, 10, 2) . ":" .
+							substr($start_time_str, 12, 2);
+
+			my $stop_fmt = substr($stop_time_str, 0, 4) . "-" .
+						   substr($stop_time_str, 4, 2) . "-" .
+						   substr($stop_time_str, 6, 2) . " " .
+						   substr($stop_time_str, 8, 2) . ":" .
+						   substr($stop_time_str, 10, 2) . ":" .
+						   substr($stop_time_str, 12, 2);
+
+			# Interpretar las horas originales y obtener su instante real
+			my $start = str2time("$start_fmt $start_tz");
+			my $stop  = str2time("$stop_fmt $stop_tz");
+
+			if (defined $start && defined $stop) {
+
+				# Aplicar desfase manual
+				$start += $offset_sec;
+				$stop  += $offset_sec;
+
+				# Convertir automáticamente a la zona horaria de destino
+				my $start_formatted = strftime("%Y%m%d%H%M%S %z", localtime($start));
+				my $stop_formatted  = strftime("%Y%m%d%H%M%S %z", localtime($stop));
+
+				# Actualizar fechas y nombre del canal
 				s/<programme start="[^"]+" stop="[^"]+" channel="[^"]+">/<programme start="$start_formatted" stop="$stop_formatted" channel="$new_channel_name">/;
 			}
-			' EPG_temp02.xml
-		fi
-  
+		}
+		' EPG_temp02.xml
+		  
         cat EPG_temp02.xml >> EPG_temp2.xml
   
     else
@@ -203,63 +237,104 @@ done
 
 echo "─── PROCESANDO LIMITES TEMPORALES Y ACUMULACIÓN ───"
 
-# 1. Asegurarnos de que EPG_temp2.xml existe (donde se han ido metiendo los programas nuevos) y añadir el histórico de epg_acumulado.xml a ese mismo archivo.
-if [ -f epg_acumulado.xml ]; then
-    echo " Rescatando programas de epg_acumulado.xml..."
-    sed -n '/<programme/,/<\/programme>/p' epg_acumulado.xml >> EPG_temp2.xml
-fi
-
-# 2. Leer variables de días desde variables.txt
-dias_pasados=$(grep "dias-pasados=" variables.txt | cut -d'=' -f2 | xargs)
+# 1. Leer variables de días desde variables.txt
+dias_pasados=$(grep -m1 '^dias-pasados=' variables.txt 2>/dev/null | cut -d'=' -f2 | xargs)
 dias_pasados=${dias_pasados:-0}
 
-dias_futuros=$(grep "dias-futuros=" variables.txt | cut -d'=' -f2 | xargs)
+dias_futuros=$(grep -m1 '^dias-futuros=' variables.txt 2>/dev/null | cut -d'=' -f2 | xargs)
 dias_futuros=${dias_futuros:-99}
 
-# 3. Calcular fechas de corte (Formato XMLTV)
-fecha_corte_pasado=$(date -d "$dias_pasados days ago 00:00" +"%Y%m%d%H%M%S")
-fecha_corte_futuro=$(date -d "$dias_futuros days 02:00" +"%Y%m%d%H%M%S")
+# Comprobar que los valores sean números enteros positivos
+if [[ ! "$dias_pasados" =~ ^[0-9]+$ ]]; then
+    echo " ⚠️ dias-pasados no válido. Se utilizará 0."
+    dias_pasados=0
+fi
+
+if [[ ! "$dias_futuros" =~ ^[0-9]+$ ]]; then
+    echo " ⚠️ dias-futuros no válido. Se utilizará 99."
+    dias_futuros=99
+fi
+
+# 2. Calcular fechas de corte (Formato XMLTV)
+fecha_corte_pasado=$(TZ="$TARGET_TIMEZONE" date -d "$dias_pasados days ago 00:00" +"%Y%m%d%H%M%S")
+fecha_corte_futuro=$(TZ="$TARGET_TIMEZONE" date -d "$dias_futuros days 02:00" +"%Y%m%d%H%M%S")
+
+# 3. Incorporar histórico únicamente si dias-pasados es mayor que 0
+touch EPG_temp2.xml
+
+if (( dias_pasados > 0 )); then
+    if [ -s epg_acumulado.xml ]; then
+        echo " Rescatando programas de epg_acumulado.xml..."
+        sed -n '/<programme/,/<\/programme>/p' epg_acumulado.xml >> EPG_temp2.xml
+    fi
+fi
 
 echo " Limpieza Pasado: Manteniendo desde $fecha_corte_pasado ($dias_pasados días)"
 echo " Limpieza Futuro: Limitando hasta $fecha_corte_futuro ($dias_futuros días)"
 
-# 4. Filtro Perl Avanzado: Deduplicación + Reporte Desglosado
+# 4. Filtro Perl: Eliminación de programas fuera de límites y duplicados
+export FECHA_CORTE_PASADO="$fecha_corte_pasado"
+export FECHA_CORTE_FUTURO="$fecha_corte_futuro"
+
 perl -i -ne '
-    BEGIN { 
-        $c_old = "'$fecha_corte_pasado'"; 
-        $c_new = "'$fecha_corte_futuro'"; 
-        %visto=(); 
-        $pasados=0; $futuros=0; $duplicados=0; $aceptados=0;
+    BEGIN {
+        $c_old = $ENV{FECHA_CORTE_PASADO};
+        $c_new = $ENV{FECHA_CORTE_FUTURO};
+        %visto = ();
+        $pasados = 0;
+        $futuros = 0;
+        $duplicados = 0;
+        $aceptados = 0;
     }
+
     if (/<programme start="(\d{14})[^"]+" stop="[^"]+" channel="([^"]+)">/) {
-        $inicio = $1; $canal = $2;
-        $llave = "$inicio-$canal"; 
-        if ($inicio < $c_old) { $pasados++; $imprimir = 0; }
-        elsif ($inicio > $c_new) { $futuros++; $imprimir = 0; }
-        elsif ($visto{$llave}++) { $duplicados++; $imprimir = 0; }
-        else { $aceptados++; $imprimir = 1; }
+        $inicio = $1;
+        $canal = $2;
+        $llave = "$inicio-$canal";
+
+        if ($inicio < $c_old) {
+            $pasados++;
+            $imprimir = 0;
+        }
+        elsif ($inicio > $c_new) {
+            $futuros++;
+            $imprimir = 0;
+        }
+        elsif ($visto{$llave}++) {
+            $duplicados++;
+            $imprimir = 0;
+        }
+        else {
+            $aceptados++;
+            $imprimir = 1;
+        }
     }
+
     print if $imprimir;
-    if (/<\/programme>/) { $imprimir = 0; }
-    END { 
+
+    if (/<\/programme>/) {
+        $imprimir = 0;
+    }
+
+    END {
         print STDERR " ─► Añadidos/Mantenidos: $aceptados\n";
-        print STDERR " ─►️ Pasados eliminados: $pasados\n";
-        print STDERR " ─►️ Futuros eliminados: $futuros\n";
-        print STDERR " ─►️ Duplicados eliminados: $duplicados\n";
+        print STDERR " ─► Pasados eliminados: $pasados\n";
+        print STDERR " ─► Futuros eliminados: $futuros\n";
+        print STDERR " ─► Duplicados eliminados: $duplicados\n";
     }
 ' EPG_temp2.xml
 
-date_stamp=$(date +"%d/%m/%Y %R")
+# 5. Generar XML final
 {
     echo '<?xml version="1.0" encoding="UTF-8"?>'
-    echo "<tv generator-info-name=\"miEPG v3.6\" generator-info-url=\"https://github.com/davidmuma/miEPG\">"
-    
-    # Insertar los canales (con sus variantes y logos que procesamos antes)
+    echo "<tv generator-info-name=\"miEPG\" generator-info-url=\"https://github.com/davidmuma/miEPG\">"
+
+    # Insertar canales
     [ -f EPG_temp1.xml ] && cat EPG_temp1.xml
-    
-    # Insertar los programas (nuevos + antiguos filtrados)
-    [ -f EPG_temp2.xml ] && cat EPG_temp2.xml
-    
+
+    # Insertar programas filtrados
+    [ -s EPG_temp2.xml ] && cat EPG_temp2.xml
+
     echo '</tv>'
 } > miEPG.xml
 
@@ -271,13 +346,15 @@ error_log=$(xmllint --noout miEPG.xml 2>&1)
 
 if [ $? -eq 0 ]; then
     echo " │ El archivo XML está perfectamente formado."
-    
+
     num_canales=$(grep -c "<channel " miEPG.xml)
     num_programas=$(grep -c "<programme " miEPG.xml)
     echo " └─► Canales: $num_canales | Programas: $num_programas"
 
-    cp miEPG.xml epg_acumulado.xml
-    echo " epg_acumulado.xml actualizado para la próxima sesión."
+    if (( dias_pasados > 0 )); then
+        cp miEPG.xml epg_acumulado.xml
+        echo " 📍 epg_acumulado.xml actualizado para la próxima sesión."
+    fi
 else
     echo " ❌ ERROR: Se han detectado fallos en la estructura del XML."
     echo "──────────────────────────────────────────────────────────────────"
