@@ -5,6 +5,8 @@
 # Función: Combina múltiples XMLs, renombra canales, cambia logos y ajusta hora 
 # ============================================================================== 
 
+USER_AGENT="Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
 sed -i '/^ *$/d' epgs.txt
 sed -i '/^ *$/d' canales.txt
 
@@ -19,8 +21,7 @@ while IFS=, read -r epg; do
     extension="${epg##*.}"
     if [ "$extension" = "gz" ]; then
         echo " │ Descargando y descomprimiendo: $epg"
-        wget -O EPG_temp00.xml.gz -q "$epg"
-        if [ ! -s EPG_temp00.xml.gz ]; then
+        if ! wget -q --user-agent="$USER_AGENT" -O EPG_temp00.xml.gz "$epg" || [ ! -s EPG_temp00.xml.gz ]; then
             echo " └─► ❌ ERROR: El archivo descargado está vacío o no se descargó correctamente"
             continue
         fi
@@ -28,43 +29,40 @@ while IFS=, read -r epg; do
             echo " └─► ❌ ERROR: El archivo no es un gzip válido"
             continue
         fi
-        gzip -d -f EPG_temp00.xml.gz
+        if ! gzip -df EPG_temp00.xml.gz > EPG_temp00.xml; then
+            echo " └─► ❌ ERROR: No se pudo descomprimir el archivo"
+            continue
+        fi
     else
         echo " │ Descargando: $epg"
-        wget -O EPG_temp00.xml -q "$epg"
-        if [ ! -s EPG_temp00.xml ]; then
+        if ! wget -q --user-agent="$USER_AGENT" -O EPG_temp00.xml "$epg" || [ ! -s EPG_temp00.xml ]; then
             echo " └─► ❌ ERROR: El archivo descargado está vacío o no se descargó correctamente"
             continue
         fi
     fi
-	if [ -f EPG_temp00.xml ]; then
-		if ! xmllint --format EPG_temp00.xml > EPG_temp00.tmp; then
-		    echo " └─► ❌ ERROR: El XML no está bien formado. Se descarta esta fuente."
-		    rm -f EPG_temp00.tmp
-		    continue
-		fi
-		mv -f EPG_temp00.tmp EPG_temp00.xml
-        listado="canales_epg${epg_count}.txt"
-        echo " └─► Generando listado de canales: $listado"
-        echo "# Fuente: $epg" > "$listado"
-		awk '
-		/<channel / {
-		    match($0, /id="([^"]+)"/, a); id=a[1]; name=""; logo="";
-		}
-		/<display-name[^>]*>/ && name == "" {
-		    match($0, /<display-name[^>]*>([^<]+)<\/display-name>/, a);
-		    name=a[1];
-		}
-		/<icon src/ {
-		    match($0, /src="([^"]+)"/, a); logo=a[1];
-		}
-		/<\/channel>/ {
-		    print id "," name "," logo;
-		}
-		' EPG_temp00.xml >> "$listado"
-		cat EPG_temp00.xml >> EPG_temp.xml
-        sed -i 's/></>\n</g' EPG_temp.xml		
-    fi	
+    if ! xmllint --format EPG_temp00.xml > EPG_temp00_formatted.xml || [ ! -s EPG_temp00_formatted.xml ]; then
+        echo " └─► ❌ ERROR: El XML no está bien formado. Se descarta esta fuente."
+        continue
+    fi
+    listado="canales_epg${epg_count}.txt"
+    echo " └─► Generando listado de canales: $listado"
+    echo "# Fuente: $epg" > "$listado"
+    awk '
+    /<channel / {
+        match($0, /id="([^"]+)"/, a); id=a[1]; name=""; logo="";
+    }
+    /<display-name[^>]*>/ && name == "" {
+        match($0, /<display-name[^>]*>([^<]+)<\/display-name>/, a);
+        name=a[1];
+    }
+    /<icon src/ {
+        match($0, /src="([^"]+)"/, a); logo=a[1];
+    }
+    /<\/channel>/ {
+        print id "," name "," logo;
+    }
+    ' EPG_temp00_formatted.xml >> "$listado"
+    cat EPG_temp00_formatted.xml >> EPG_temp.xml
 done < epgs.txt
 
 echo "─── PROCESANDO CANALES ───"
