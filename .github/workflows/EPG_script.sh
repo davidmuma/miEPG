@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================================== 
 # Script: miEPG.sh 
-# Versión: 3.7
+# Versión: 3.8
 # Función: Combina múltiples XMLs, renombra canales, cambia logos y ajusta hora 
 # ============================================================================== 
 
@@ -38,6 +38,12 @@ while IFS=, read -r epg; do
         fi
     fi
 	if [ -f EPG_temp00.xml ]; then
+		if ! xmllint --format EPG_temp00.xml > EPG_temp00.tmp; then
+		    echo " └─► ❌ ERROR: El XML no está bien formado. Se descarta esta fuente."
+		    rm -f EPG_temp00.tmp
+		    continue
+		fi
+		mv -f EPG_temp00.tmp EPG_temp00.xml
         listado="canales_epg${epg_count}.txt"
         echo " └─► Generando listado de canales: $listado"
         echo "# Fuente: $epg" > "$listado"
