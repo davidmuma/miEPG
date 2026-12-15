@@ -19,8 +19,9 @@ echo "─── DESCARGANDO EPGs ───"
 
 while IFS=, read -r epg; do
 	((epg_count++))
-    extension="${epg##*.}"
-    if [ "$extension" = "gz" ]; then
+	url_path="${epg%%\?*}"
+	url_path="${url_path%%\#*}"
+	if [[ "${url_path,,}" == *.gz ]]; then
         echo " │ Descargando y descomprimiendo: $epg"
         if ! wget -q --user-agent="$USER_AGENT" -O EPG_temp00.xml.gz "$epg" || [ ! -s EPG_temp00.xml.gz ]; then
             echo " └─► ❌ ERROR: El archivo descargado está vacío o no se descargó correctamente"
@@ -48,21 +49,28 @@ while IFS=, read -r epg; do
     listado="canales_epg${epg_count}.txt"
     echo " └─► Generando listado de canales: $listado"
     echo "# Fuente: $epg" > "$listado"
-    awk '
-    /<channel / {
-        match($0, /id="([^"]+)"/, a); id=a[1]; name=""; logo="";
-    }
-    /<display-name[^>]*>/ && name == "" {
-        match($0, /<display-name[^>]*>([^<]+)<\/display-name>/, a);
-        name=a[1];
-    }
-    /<icon src/ {
-        match($0, /src="([^"]+)"/, a); logo=a[1];
-    }
-    /<\/channel>/ {
-        print id "," name "," logo;
-    }
-    ' EPG_temp00_formatted.xml >> "$listado"
+	awk '
+	/<channel[[:space:]]/ {
+		id = $0
+		sub(/^.*id="/, "", id)
+		sub(/".*$/, "", id)
+		name = ""
+		logo = ""
+	}
+	/<display-name[^>]*>/ && name == "" {
+		name = $0
+		sub(/^.*<display-name[^>]*>/, "", name)
+		sub(/<\/display-name>.*$/, "", name)
+	}
+	/<icon src="/ {
+		logo = $0
+		sub(/^.*src="/, "", logo)
+		sub(/".*$/, "", logo)
+	}
+	/<\/channel>/ {
+		print id "," name "," logo
+	}
+	' EPG_temp00_formatted.xml >> "$listado"
     cat EPG_temp00_formatted.xml >> EPG_temp.xml
 done < epgs.txt
 
@@ -82,33 +90,15 @@ for i in "${!canales[@]}"; do
     canales[$i]="$old,$new,$logo,$offset"
 done
 
-# Leer etiquetas de variables.txt
-etiquetas_sed=""
-if [ -f variables.txt ]; then
-    # Extrae lo que hay después de display-name=, quita espacios y separa por comas
-    sufijos=$(grep "display-name=" variables.txt | cut -d'=' -f2 | sed 's/, /,/g')
-    IFS=',' read -r -a array_etiquetas <<< "$sufijos"
-    
-    # Creamos una lista de comandos para sed (se insertarán en la línea 3 en adelante)
-    linea_ins=3
-    for etiq in "${array_etiquetas[@]}"; do
-        etiq_clean=$(echo "$etiq" | xargs) # Limpia espacios
-        if [ -n "$etiq_clean" ]; then
-            etiquetas_sed="${etiquetas_sed}${linea_ins}i\  <display-name>${new} ${etiq_clean}</display-name>\n"
-            ((linea_ins++))
-        fi
-    done
-fi
-
 for linea in "${canales[@]}"; do
     IFS=',' read -r old new logo offset <<< "$linea"
     contar_channel="$(grep -c "channel=\"$old\"" EPG_temp.xml)"
 	if [ "${contar_channel:-0}" -gt 0 ]; then
 	
-        # 1. Extraer el logo original por si no hay uno nuevo en canales.txt
+        # Extraer el logo original por si no hay uno nuevo en canales.txt
         logo_original=$(sed -n "/<channel id=\"${old}\">/,/<\/channel>/p" EPG_temp.xml | grep "<icon src" | head -1 | sed 's/^[[:space:]]*//')
         
-        # 2. Definir qué logo usar (el nuevo o el extraído)
+        # Definir qué logo usar (el nuevo o el extraído)
         logo_final=""
         if [ -n "$logo" ]; then
             logo_final="    <icon src=\"${logo}\" />"
@@ -116,11 +106,10 @@ for linea in "${canales[@]}"; do
             logo_final="    $logo_original"
         fi
 
-        # 3. Construir el nuevo archivo de canal desde cero (EPG_temp01.xml)
+        # Construir el nuevo archivo de canal desde cero (EPG_temp01.xml)
         echo "  <channel id=\"${new}\">" > EPG_temp01.xml
         
-        # 4. Insertar los nombres basados en variables.txt
-        # SIEMPRE ponemos el nombre base (haya o no variables.txt)
+        # Insertar los nombres basados en variables.txt - SIEMPRE ponemos el nombre base (haya o no variables.txt)
         echo "    <display-name>${new}</display-name>" >> EPG_temp01.xml
         if [ -f variables.txt ]; then
             sufijos=$(grep "display-name=" variables.txt | cut -d'=' -f2 | sed 's/, /,/g')
@@ -132,12 +121,9 @@ for linea in "${canales[@]}"; do
                     echo "    <display-name>${new} ${etiq_clean}</display-name>" >> EPG_temp01.xml
                 fi
             done
-#        else
-#            # Si no hay variables.txt, ponemos al menos el nombre base
-#            echo "    <display-name>${new}</display-name>" >> EPG_temp01.xml
         fi
 
-        # 5. Insertar el logo al final
+        # Insertar el logo al final
         [ -n "$logo_final" ] && echo "$logo_final" >> EPG_temp01.xml
         echo '  </channel>' >> EPG_temp01.xml
 
@@ -244,16 +230,16 @@ dias_pasados=${dias_pasados:-0}
 dias_futuros=$(grep -m1 '^dias-futuros=' variables.txt 2>/dev/null | cut -d'=' -f2 | xargs)
 dias_futuros=${dias_futuros:-99}
 
-# Comprobar que los valores sean números enteros positivos
-if [[ ! "$dias_pasados" =~ ^[0-9]+$ ]]; then
-    echo " ⚠️ dias-pasados no válido. Se utilizará 0."
-    dias_pasados=0
-fi
+	# Comprobar que los valores sean números enteros positivos
+	if [[ ! "$dias_pasados" =~ ^[0-9]+$ ]]; then
+		echo " ⚠️ dias-pasados no válido. Se utilizará 0."
+		dias_pasados=0
+	fi
 
-if [[ ! "$dias_futuros" =~ ^[0-9]+$ ]]; then
-    echo " ⚠️ dias-futuros no válido. Se utilizará 99."
-    dias_futuros=99
-fi
+	if [[ ! "$dias_futuros" =~ ^[0-9]+$ ]]; then
+		echo " ⚠️ dias-futuros no válido. Se utilizará 99."
+		dias_futuros=99
+	fi
 
 # 2. Calcular fechas de corte (Formato XMLTV)
 fecha_corte_pasado=$(TZ="$TARGET_TIMEZONE" date -d "$dias_pasados days ago 00:00" +"%Y%m%d%H%M%S")
@@ -287,10 +273,11 @@ perl -i -ne '
         $aceptados = 0;
     }
 
-    if (/<programme start="(\d{14})[^"]+" stop="[^"]+" channel="([^"]+)">/) {
-        $inicio = $1;
-        $canal = $2;
-        $llave = "$inicio-$canal";
+		if (/<programme start="(\d{14})(?:\s*([+-]\d{4}|Z))?" stop="[^"]+" channel="([^"]+)">/) {
+			$inicio = $1;
+			$offset = defined($2) ? $2 : "";
+			$canal = $3;
+			$llave = "$inicio-$offset-$canal";
 
         if ($inicio < $c_old) {
             $pasados++;
@@ -324,59 +311,59 @@ perl -i -ne '
     }
 ' EPG_temp2.xml
 
-# 5. Generar XML final
+# 5. Generar XML final en un archivo temporal
+archivo_temporal="miEPG.tmp.xml"
+
 {
     echo '<?xml version="1.0" encoding="UTF-8"?>'
     echo "<tv generator-info-name=\"miEPG\" generator-info-url=\"https://github.com/davidmuma/miEPG\">"
 
-    # Insertar canales
-    [ -f EPG_temp1.xml ] && cat EPG_temp1.xml
-
-    # Insertar programas filtrados
+    [ -s EPG_temp1.xml ] && cat EPG_temp1.xml
     [ -s EPG_temp2.xml ] && cat EPG_temp2.xml
 
     echo '</tv>'
-} > miEPG.xml
+} > "$archivo_temporal"
 
-echo "─── VALIDACION FINAL DEL XML ───"
+echo "─── VALIDACIÓN FINAL DEL XML ───"
 
-# Ejecutamos xmllint capturando todos los errores
-# 2>&1 redirige los errores al flujo estándar para poder guardarlos en la variable
-error_log=$(xmllint --noout miEPG.xml 2>&1)
+# Validar estructura XML
+if ! error_log=$(xmllint --noout "$archivo_temporal" 2>&1); then
+    echo " ❌ ERROR: El XML final no está bien formado."
+    echo "$error_log"
+    rm -f "$archivo_temporal"
+    echo " Se conserva el miEPG.xml anterior."
+    exit 1
+fi
 
-if [ $? -eq 0 ]; then
-    echo " │ El archivo XML está perfectamente formado."
+# Comprobar que contiene canales y programas
+num_canales=$(grep -c '<channel ' "$archivo_temporal" || true)
+num_programas=$(grep -c '<programme ' "$archivo_temporal" || true)
 
-    num_canales=$(grep -c "<channel " miEPG.xml)
-    num_programas=$(grep -c "<programme " miEPG.xml)
-    echo " └─► Canales: $num_canales | Programas: $num_programas"
+if (( num_canales == 0 || num_programas == 0 )); then
+    echo " ❌ ERROR: El XML no contiene canales o programas."
+    echo " Canales: $num_canales | Programas: $num_programas"
+    rm -f "$archivo_temporal"
+    echo " Se conserva el miEPG.xml anterior."
+    exit 1
+fi
 
-    if (( dias_pasados > 0 )); then
-        cp miEPG.xml epg_acumulado.xml
+# Publicar únicamente cuando todas las comprobaciones sean correctas
+if ! mv -f "$archivo_temporal" miEPG.xml; then
+    echo " ❌ ERROR: No se pudo sustituir miEPG.xml."
+    exit 1
+fi
+
+echo " │ El archivo XML está perfectamente formado."
+echo " └─► Canales: $num_canales | Programas: $num_programas"
+
+# Actualizar el histórico solamente si está activado
+if (( dias_pasados > 0 )); then
+    if cp miEPG.xml epg_acumulado.xml; then
         echo " 📍 epg_acumulado.xml actualizado para la próxima sesión."
+    else
+        echo " ❌ ERROR: No se pudo actualizar epg_acumulado.xml."
+        exit 1
     fi
-else
-    echo " ❌ ERROR: Se han detectado fallos en la estructura del XML."
-    echo "──────────────────────────────────────────────────────────────────"
-    
-    # Extraemos todos los números de línea únicos que reporta xmllint
-    lineas_con_error=$(echo "$error_log" | grep -oP '(?<=miEPG.xml:)\d+' | sort -nu)
-
-    echo "Resumen de líneas con errores:"
-    for linea in $lineas_con_error; do
-        # Buscamos el mensaje específico de xmllint para esa línea
-        detalle=$(echo "$error_log" | grep "miEPG.xml:$linea:" | head -1 | cut -d':' -f3-)
-        
-        echo "📍 Línea $linea:"
-        echo "   Error: $detalle"
-        # Mostramos el contenido real de esa línea en el archivo
-        contenido_linea=$(sed -n "${linea}p" miEPG.xml | xargs)
-        echo "   Texto: \"$contenido_linea\""
-        echo "───"
-    done
-    
-    echo "──────────────────────────────────────────────────────────────────"
-    echo " ⚠️ ADVERTENCIA: epg_acumulado.xml NO se ha actualizado."
 fi
 
 # Limpieza de archivos temporales de la sesión
