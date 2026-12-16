@@ -228,7 +228,7 @@ dias_pasados=$(grep -m1 '^dias-pasados=' variables.txt 2>/dev/null | cut -d'=' -
 dias_pasados=${dias_pasados:-0}
 
 dias_futuros=$(grep -m1 '^dias-futuros=' variables.txt 2>/dev/null | cut -d'=' -f2 | xargs)
-dias_futuros=${dias_futuros:-99}
+dias_futuros=${dias_futuros:-30}
 
 	# Comprobar que los valores sean números enteros positivos
 	if [[ ! "$dias_pasados" =~ ^[0-9]+$ ]]; then
