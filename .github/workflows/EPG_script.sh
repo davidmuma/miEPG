@@ -237,13 +237,13 @@ dias_futuros=${dias_futuros:-99}
 	fi
 
 	if [[ ! "$dias_futuros" =~ ^[0-9]+$ ]]; then
-		echo " ⚠️ dias-futuros no válido. Se utilizará 99."
-		dias_futuros=99
+		echo " ⚠️ dias-futuros no válido. Se utilizará 30."
+		dias_futuros=30
 	fi
 
 # 2. Calcular fechas de corte (Formato XMLTV)
 fecha_corte_pasado=$(TZ="$TARGET_TIMEZONE" date -d "$dias_pasados days ago 00:00" +"%Y%m%d%H%M%S")
-fecha_corte_futuro=$(TZ="$TARGET_TIMEZONE" date -d "$dias_futuros days 02:00" +"%Y%m%d%H%M%S")
+fecha_corte_futuro=$(TZ="$TARGET_TIMEZONE" date -d "$((dias_futuros + 1)) days 02:00" +"%Y%m%d%H%M%S")
 
 # 3. Incorporar histórico únicamente si dias-pasados es mayor que 0
 touch EPG_temp2.xml
